@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.1",
     "maplibre-gl": "^6.23.0",
     "next": "16.5.3",
     "react": "19.3.1",

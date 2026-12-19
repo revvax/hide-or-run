@@ -1,8 +1,9 @@
 "use client";
 
-import "maplibre-gl/dist/maplibre-gl.css";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { GeoJSONSource, Map as MlMap } from "maplibre-gl";
+import MapView from "@/components/MapView";
+import { Legend, Stat } from "@/components/ui";
 import {
   BASE_ENERGY_PER_KM,
   PING_RADIUS_M,
@@ -12,7 +13,6 @@ import {
   energyFactor,
   FALLBACK_WEATHER,
   nextRoundTime,
-  offsetM,
   planMove,
   reserves,
   resolveRound,
@@ -27,17 +27,6 @@ import {
 
 type Mode = "walk" | "rest" | "sleep";
 
-function circle(center: LngLat, radiusM: number): LngLat[] {
-  const pts: LngLat[] = [];
-  for (let i = 0; i <= 48; i++) {
-    const a = (i / 48) * Math.PI * 2;
-    pts.push(offsetM(center, radiusM * Math.cos(a), radiusM * Math.sin(a)));
-  }
-  return pts;
-}
-
-const EMPTY = { type: "FeatureCollection", features: [] } as const;
-
 export default function Game() {
   const [seed, setSeed] = useState(() => Date.now() % 100000);
   const rngRef = useRef<Rng | null>(null);
@@ -51,10 +40,6 @@ export default function Game() {
   const [debug, setDebug] = useState(false);
   const [next, setNext] = useState<string>("");
   const [busy, setBusy] = useState(false);
-
-  const mapEl = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<MlMap | null>(null);
-  const [mapReady, setMapReady] = useState(false);
 
   const hider = game.players.find((p) => p.team === "hider")!;
 
@@ -80,105 +65,20 @@ export default function Game() {
     return () => clearTimeout(t);
   }, [game.round]);
 
-  // Karte
-  useEffect(() => {
-    let map: MlMap | undefined;
-    let disposed = false;
-    (async () => {
-      const maplibre = await import("maplibre-gl");
-      if (disposed || !mapEl.current) return;
-      maplibre.setWorkerUrl(new URL("/maplibre/maplibre-gl-worker.mjs", window.location.origin).href);
-      map = new maplibre.Map({
-        container: mapEl.current,
-        center: game.area.center,
-        zoom: 12.3,
-        style: {
-          version: 8,
-          sources: {
-            osm: {
-              type: "raster",
-              tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
-              tileSize: 256,
-              attribution: "© OpenStreetMap-Mitwirkende",
-            },
-          },
-          layers: [{ id: "osm", type: "raster", source: "osm" }],
-        },
-      });
-      map.on("load", () => {
-        if (!map) return;
-        for (const id of ["area", "pings", "route", "pois", "players", "waypoints"]) {
-          map.addSource(id, { type: "geojson", data: EMPTY as never });
-        }
-        map.addLayer({ id: "area", type: "line", source: "area", paint: { "line-color": "#0ea5e9", "line-width": 2, "line-dasharray": [2, 2] } });
-        map.addLayer({ id: "pings", type: "fill", source: "pings", paint: { "fill-color": "#ef4444", "fill-opacity": 0.15 } });
-        map.addLayer({ id: "route", type: "line", source: "route", paint: { "line-color": "#22c55e", "line-width": 5 } });
-        map.addLayer({
-          id: "pois", type: "circle", source: "pois",
-          paint: {
-            "circle-radius": 7, "circle-stroke-width": 2, "circle-stroke-color": "#fff",
-            "circle-color": ["match", ["get", "kind"], "bar", "#f59e0b", "bag", "#a855f7", "shelter", "#3b82f6", "camera", "#111827", "#999"],
-          },
-        });
-        map.addLayer({ id: "waypoints", type: "circle", source: "waypoints", paint: { "circle-radius": 5, "circle-color": "#fff", "circle-stroke-color": "#16a34a", "circle-stroke-width": 3 } });
-        map.addLayer({
-          id: "players", type: "circle", source: "players",
-          paint: {
-            "circle-radius": 10, "circle-stroke-width": 3, "circle-stroke-color": "#0f172a",
-            "circle-color": ["case", ["==", ["get", "status"], "caught"], "#64748b", ["==", ["get", "team"], "hider"], "#22c55e", "#ef4444"],
-          },
-        });
-        setMapReady(true);
-      });
-      mapRef.current = map;
-    })();
-    return () => {
-      disposed = true;
-      map?.remove();
-      mapRef.current = null;
-      setMapReady(false);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const plan = useMemo(() => {
     const path = snapped ?? waypoints;
     if (mode !== "walk" || path.length === 0) return null;
     return planMove(hider, { type: "walk", path }, weather);
   }, [mode, snapped, waypoints, hider, weather]);
 
-  // Karte aktualisieren
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    const set = (id: string, features: unknown[]) =>
-      (map.getSource(id) as GeoJSONSource | undefined)?.setData({ type: "FeatureCollection", features } as never);
-    set("area", [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: circle(game.area.center, game.area.radiusM) } }]);
-    set("pois", game.pois.filter((p) => !p.taken).map((p) => ({
-      type: "Feature", properties: { kind: p.kind }, geometry: { type: "Point", coordinates: p.pos },
-    })));
-    set("players", game.players
-      .filter((p) => p.team === "hider" || debug)
-      .map((p) => ({ type: "Feature", properties: { team: p.team, status: p.status }, geometry: { type: "Point", coordinates: p.pos } })));
-    set("route", plan && plan.path.length > 1 ? [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: plan.path } }] : []);
-    set("waypoints", waypoints.map((w) => ({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: w } })));
-    set("pings", debug
-      ? Object.values(game.knowledge).map((k) => ({ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [circle(k.pos, k.radiusM)] } }))
-      : []);
-  }, [game, plan, waypoints, debug, mapReady]);
-
-  // Klick = Wegpunkt
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    const onClick = (e: { lngLat: { lng: number; lat: number } }) => {
+  const onMapClick = useCallback(
+    (p: LngLat) => {
       if (mode !== "walk" || game.winner || hider.status !== "free") return;
       setSnapped(null);
-      setWaypoints((w) => [...w, [e.lngLat.lng, e.lngLat.lat]]);
-    };
-    map.on("click", onClick);
-    return () => void map.off("click", onClick);
-  }, [mapReady, mode, game.winner, hider.status]);
+      setWaypoints((w) => [...w, p]);
+    },
+    [mode, game.winner, hider.status],
+  );
 
   const snap = useCallback(async () => {
     if (waypoints.length === 0) return;
@@ -222,13 +122,30 @@ export default function Game() {
     setSnapped(null);
   };
 
+  const mapPois = useMemo(() => game.pois.filter((p) => !p.taken).map((p) => ({ kind: p.kind, pos: p.pos })), [game.pois]);
+  const mapPlayers = useMemo(
+    () => game.players.filter((p) => p.team === "hider" || debug).map((p) => ({ pos: p.pos, team: p.team, status: p.status, mine: p.team === "hider" })),
+    [game.players, debug],
+  );
+  const mapPings = useMemo(
+    () => (debug ? Object.values(game.knowledge).map((k) => ({ pos: k.pos, radiusM: k.radiusM })) : []),
+    [game.knowledge, debug],
+  );
   const factor = energyFactor(weather);
   const res = reserves(hider);
   const roundLabel = game.round > game.maxRounds ? game.maxRounds : game.round;
 
   return (
     <main className="flex h-dvh flex-col md:flex-row">
-      <div ref={mapEl} className="min-h-[45%] flex-1" />
+      <MapView
+        area={game.area}
+        pois={mapPois}
+        players={mapPlayers}
+        route={plan && plan.path.length > 1 ? plan.path : null}
+        waypoints={waypoints}
+        pings={mapPings}
+        onMapClick={onMapClick}
+      />
       <aside className="flex w-full flex-col gap-3 overflow-y-auto border-t border-slate-800 bg-slate-900 p-4 md:w-96 md:border-l md:border-t-0">
         <header className="flex items-baseline justify-between">
           <h1 className="text-xl font-bold tracking-tight">Hide or Run</h1>
@@ -317,6 +234,10 @@ export default function Game() {
           </>
         )}
 
+        <Link href="/online" className="rounded-lg bg-indigo-600 py-2 text-center text-sm font-medium hover:bg-indigo-500">
+          Mit Freunden online spielen →
+        </Link>
+
         <label className="flex items-center gap-2 text-xs text-slate-400">
           <input type="checkbox" checked={debug} onChange={(e) => setDebug(e.target.checked)} />
           Sucher-Sicht (Debug): Sucher, Pings ({PING_RADIUS_M} m) zeigen
@@ -337,31 +258,5 @@ export default function Game() {
         <Legend />
       </aside>
     </main>
-  );
-}
-
-function Stat({ label, value, bar }: { label: string; value: string; bar?: number }) {
-  return (
-    <div className="rounded-lg bg-slate-800 p-2">
-      <div className="flex justify-between"><span className="text-slate-400">{label}</span><b>{value}</b></div>
-      {bar !== undefined && (
-        <div className="mt-1 h-1.5 rounded bg-slate-700">
-          <div className="h-full rounded bg-emerald-500" style={{ width: `${Math.max(0, Math.min(100, bar))}%` }} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Legend() {
-  const items: [string, string][] = [
-    ["#f59e0b", "Energieriegel"], ["#a855f7", "Schlafsack"], ["#3b82f6", "Unterschlupf"], ["#111827", "Kamera"],
-  ];
-  return (
-    <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-400">
-      {items.map(([c, l]) => (
-        <span key={l} className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: c }} />{l}</span>
-      ))}
-    </div>
   );
 }

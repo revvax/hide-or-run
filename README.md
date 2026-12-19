@@ -1,36 +1,43 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Hide or Run
 
-## Getting Started
+Rundenbasiertes Versteckspiel auf der echten Stadtkarte (Start: **Hamburg**), inspiriert von Manhunt.
+Versteck-Team gegen Such-Team. Jede Runde plant jeder geheim seinen Zug, das **Live-Wetter** (Open-Meteo)
+bestimmt, wie viel Energie das Laufen kostet. Regelwerk: [`docs/rules.md`](docs/rules.md).
 
-First, run the development server:
+## Spielmodi
+- **Solo** (`/`): du als Versteckter gegen Computer-Sucher, Auswertung per Knopf.
+- **Online** (`/online`): Mehrspieler mit Konto, Lobby (Beitrittscode), Realtime und echter Auswertung
+  um **12:00 und 20:00 Uhr (Europe/Berlin)** – oder manuell durch den Ersteller (zum Testen).
 
+## Entwickeln
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.example .env.local   # Supabase-URL + Publishable Key
+npm install
+npm run dev                  # http://localhost:3000
+npm test                     # Engine-Tests (Vitest)
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Architektur
+| Teil | Wo | Aufgabe |
+|---|---|---|
+| Engine | `src/engine` | reine TypeScript-Spiellogik (Regeln, Wetter, Fang, Showdown, KI), voll getestet |
+| Client | `src/components`, `src/app` | Next.js + MapLibre, Supabase JS (Auth, RPC, Realtime) |
+| Datenbank | `supabase/migrations` | Tabellen + Row Level Security (Nebel des Krieges) + RPCs |
+| Server-Logik | `supabase/functions` | Edge Functions `game-start`, `game-resolve` (Engine als Bündel) |
+| Zeitplan | `pg_cron` + `pg_net` | ruft `game-resolve` zu den Rundenzeiten auf; Secret liegt im Vault |
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+**Sicherheitsmodell:** Clients lesen nur, was ihr Team sehen darf (RLS), und schreiben ausschließlich über
+`create_game`, `join_game`, `set_team`, `leave_game`, `submit_move`. Zustandsänderungen am Spiel
+(`apply_start`, `apply_round`) sind nur für die Edge Functions (service role) erreichbar.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### Edge Functions bauen und deployen
+```bash
+node scripts/build-edge.mjs   # bündelt Engine + Function nach dist/edge/<name>/index.ts
+```
+Die gebündelte Datei `dist/edge/<name>/index.ts` wird als Function deployt (`game-resolve` mit
+`verify_jwt=false`, da sie per Cron-Secret bzw. Nutzer-JWT selbst authentifiziert).
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Einrichtung in Supabase (einmalig, im Dashboard)
+- **Authentication → Providers → Email:** „Confirm email“ ausschalten (zum schnellen Testen) oder SMTP einrichten.
+- **Authentication → Sign In / Providers:** „Allow anonymous sign-ins“ aktivieren, damit „Als Gast spielen“ geht.
+- Optional: „Leaked password protection“ aktivieren (Pro-Plan).
