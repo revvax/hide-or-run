@@ -33,7 +33,7 @@ export interface PlayerRow {
   status: "free" | "caught";
 }
 
-export interface PoiRow { key: string; kind: "bar" | "bag" | "shelter" | "camera"; lng: number; lat: number; taken: boolean }
+export interface PoiRow { key: string; kind: "bar" | "bag" | "shelter" | "camera"; lng: number; lat: number }
 export interface KnowledgeRow { hider_id: string; round: number; lng: number; lat: number; radius_m: number }
 export interface EventRow {
   id: number; round: number; kind: string; text: string;

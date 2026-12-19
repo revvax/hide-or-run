@@ -1,5 +1,4 @@
 import {
-  createRng,
   nextRoundTime,
   resolveRound,
   seekerMoves,
@@ -16,6 +15,7 @@ import {
   fetchWeather,
   isUuid,
   json,
+  secureRng,
   userFromRequest,
   type Admin,
 } from "../_lib/server";
@@ -38,17 +38,34 @@ function cleanMove(raw: unknown): Move | undefined {
 }
 
 async function resolveGame(admin: Admin, gameId: string) {
+  // Gehen während der Auswertung noch Züge ein, verwirft apply_round ("Züge geändert"): neu lesen.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await resolveOnce(admin, gameId);
+    } catch (e) {
+      if (attempt < 2 && e instanceof Error && e.message.includes("Züge geändert")) continue;
+      throw e;
+    }
+  }
+}
+
+async function resolveOnce(admin: Admin, gameId: string) {
   const { data: g } = await admin.from("games").select("*").eq("id", gameId).maybeSingle();
   if (!g) throw new Error("Partie nicht gefunden");
   if (g.status !== "running") throw new Error("Partie läuft nicht");
 
-  const [pl, po, kn, mv] = await Promise.all([
+  // Wetter vor den Zügen holen: zwischen Lesen der Züge und apply_round soll wenig Zeit liegen.
+  const weather: Weather = await fetchWeather([g.area_lng, g.area_lat], g.weather as Weather | null);
+
+  const [pl, po, kn, mv, pk] = await Promise.all([
     admin.from("game_players").select("*").eq("game_id", g.id),
     admin.from("pois").select("*").eq("game_id", g.id),
     admin.from("knowledge").select("*").eq("game_id", g.id),
     admin.from("moves").select("*").eq("game_id", g.id).eq("round", g.round),
+    admin.from("poi_pickups").select("key").eq("game_id", g.id),
   ]);
-  for (const r of [pl, po, kn, mv]) if (r.error) throw new Error(r.error.message);
+  const pickedUp = new Set((pk.data ?? []).map((r) => r.key as string));
+  for (const r of [pl, po, kn, mv, pk]) if (r.error) throw new Error(r.error.message);
 
   const knowledge: Record<string, Knowledge> = {};
   for (const k of kn.data!) knowledge[k.hider_id] = { pos: [k.lng, k.lat], radiusM: k.radius_m, round: k.round };
@@ -61,12 +78,12 @@ async function resolveGame(admin: Admin, gameId: string) {
       id: p.id, name: p.name, team: p.team, pos: [p.lng, p.lat] as LngLat,
       energy: p.energy, sleepHours: p.sleep_hours, bars: p.bars, bags: p.bags, status: p.status,
     })),
-    pois: po.data!.map((p) => ({ id: p.key, kind: p.kind, pos: [p.lng, p.lat] as LngLat, taken: p.taken })),
+    pois: po.data!.map((p) => ({ id: p.key, kind: p.kind, pos: [p.lng, p.lat] as LngLat, taken: pickedUp.has(p.key) })),
     knowledge,
     winner: null,
   };
 
-  const rng = createRng((g.seed + g.round * 7919) >>> 0);
+  const rng = secureRng();
   const moves: Record<string, Move> = {};
   const hiderChoice: Record<string, Choice> = {};
   for (const m of mv.data!) {
@@ -78,9 +95,10 @@ async function resolveGame(admin: Admin, gameId: string) {
   const aiMoves = seekerMoves(state, rng);
   for (const p of pl.data!) if (p.is_bot && p.status === "free" && aiMoves[p.id]) moves[p.id] = aiMoves[p.id];
 
-  const weather: Weather = await fetchWeather(state.area.center, g.weather as Weather | null);
   const { state: next, events } = resolveRound(state, moves, weather, rng, { hiderChoice });
 
+  let stamp: string | null = null;
+  for (const m of mv.data!) if (stamp === null || m.updated_at > stamp) stamp = m.updated_at;
   const takenBefore = new Set(state.pois.filter((p) => p.taken).map((p) => p.id));
   const payload = {
     players: next.players.map((p) => ({
@@ -96,6 +114,7 @@ async function resolveGame(admin: Admin, gameId: string) {
       lng: e.pos?.[0] ?? null, lat: e.pos?.[1] ?? null, radius_m: e.radiusM ?? null,
       visible_to: e.visibleTo ?? "all",
     })),
+    moves: { count: mv.data!.length, stamp },
     round: next.round,
     winner: next.winner,
     weather,

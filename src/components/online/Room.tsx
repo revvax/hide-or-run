@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import MapView from "@/components/MapView";
 import { Button, Legend, Stat } from "@/components/ui";
 import {
-  BASE_ENERGY_PER_KM, FALLBACK_WEATHER, energyFactor, planMove, reserves,
+  BASE_ENERGY_PER_KM, FALLBACK_WEATHER, energyFactor, planMove, reserves, simplifyPath,
   type Choice, type LngLat, type Player, type Weather,
 } from "@/engine";
 import { getSupabase } from "@/lib/supabase";
@@ -15,6 +15,7 @@ interface Data {
   game: GameRow;
   players: PlayerRow[];
   pois: PoiRow[];
+  pickedUp: string[]; // nur für das Versteck-Team lesbar
   knowledge: KnowledgeRow[];
   events: EventRow[];
   move: MoveRow | null;
@@ -22,21 +23,29 @@ interface Data {
 
 type Mode = "walk" | "rest" | "sleep";
 
-async function loadAll(gameId: string, round?: number): Promise<Data | null> {
+const MAX_PATH_POINTS = 480; // submit_move erlaubt höchstens 500
+
+/** Lädt den Spielstand. Wirft bei Netz-/Serverfehlern; null nur, wenn die Partie sicher nicht existiert. */
+async function loadAll(gameId: string): Promise<Data | null> {
   const sb = getSupabase();
-  const { data: game } = await sb.from("games").select("*").eq("id", gameId).maybeSingle();
+  const { data: game, error: ge } = await sb.from("games").select("*").eq("id", gameId).maybeSingle();
+  if (ge) throw new Error(ge.message);
   if (!game) return null;
-  const [pl, po, kn, ev, mv] = await Promise.all([
+  const round = (game as GameRow).round;
+  const [pl, po, pk, kn, ev, mv] = await Promise.all([
     sb.from("game_players").select("*").eq("game_id", gameId).order("created_at"),
-    sb.from("pois").select("key,kind,lng,lat,taken").eq("game_id", gameId),
+    sb.from("pois").select("key,kind,lng,lat").eq("game_id", gameId),
+    sb.from("poi_pickups").select("key").eq("game_id", gameId),
     sb.from("knowledge").select("hider_id,round,lng,lat,radius_m").eq("game_id", gameId),
     sb.from("events").select("id,round,kind,text,lng,lat,radius_m,visible_to").eq("game_id", gameId).order("id", { ascending: false }).limit(100),
-    sb.from("moves").select("round,move,choice").eq("game_id", gameId).eq("round", round ?? (game as GameRow).round).maybeSingle(),
+    sb.from("moves").select("round,move,choice").eq("game_id", gameId).eq("round", round).maybeSingle(),
   ]);
+  for (const r of [pl, po, pk, kn, ev, mv]) if (r.error) throw new Error(r.error.message);
   return {
     game: game as GameRow,
     players: (pl.data as PlayerRow[]) ?? [],
     pois: (po.data as PoiRow[]) ?? [],
+    pickedUp: ((pk.data as { key: string }[]) ?? []).map((r) => r.key),
     knowledge: (kn.data as KnowledgeRow[]) ?? [],
     events: (ev.data as EventRow[]) ?? [],
     move: (mv.data as MoveRow | null) ?? null,
@@ -68,15 +77,33 @@ export default function Room({ gameId, user, onLeave }: { gameId: string; user: 
   const [choice, setChoice] = useState<Choice>("sprint");
   const [sent, setSent] = useState(false);
 
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const dataRef = useRef<Data | null>(null);
+  const reqSeq = useRef(0);
+  const appliedSeq = useRef(0);
+
+  // Antworten laufen nicht in der Reihenfolge der Anfragen ein: veraltete oder frühere Runden verwerfen.
   const reload = useCallback(async () => {
-    const d = await loadAll(gameId);
-    if (!d) setMissing(true);
-    else setData(d);
+    const id = ++reqSeq.current;
+    try {
+      const d = await loadAll(gameId);
+      if (id < appliedSeq.current) return;
+      appliedSeq.current = id;
+      if (!d) { setMissing(true); return; }
+      if (dataRef.current && d.game.round < dataRef.current.game.round) return;
+      dataRef.current = d;
+      setMissing(false);
+      setLoadErr(null);
+      setData(d);
+    } catch (e) {
+      // Ladefehler (Netz, 5xx, abgelaufene Sitzung): alte Anzeige behalten statt "nicht gefunden"/"ausgeschieden".
+      setLoadErr(e instanceof Error ? e.message : "Laden fehlgeschlagen");
+    }
   }, [gameId]);
 
   useEffect(() => {
     let off = false;
-    const run = () => loadAll(gameId).then((d) => { if (off) return; if (d) setData(d); else setMissing(true); });
+    const run = () => { if (!off) void reload(); };
     run();
     const ch = sb.channel(`game:${gameId}`);
     for (const table of ["games", "game_players", "events", "knowledge"]) {
@@ -85,7 +112,7 @@ export default function Room({ gameId, user, onLeave }: { gameId: string; user: 
     ch.subscribe();
     const poll = setInterval(run, 30000);
     return () => { off = true; clearInterval(poll); sb.removeChannel(ch); };
-  }, [gameId, sb]);
+  }, [gameId, sb, reload]);
 
   const me = data?.players.find((p) => p.user_id === user.id) ?? null;
   const game = data?.game ?? null;
@@ -122,7 +149,16 @@ export default function Room({ gameId, user, onLeave }: { gameId: string; user: 
   }, [game?.status, me?.status, mode]);
 
   if (missing) return <div className="p-8 text-center">Partie nicht gefunden. <button className="underline" onClick={onLeave}>Zurück</button></div>;
-  if (!data || !game) return <div className="grid h-dvh place-items-center text-slate-400">Lade Partie …</div>;
+  if (!data || !game) {
+    return (
+      <div className="grid h-dvh place-items-center text-slate-400">
+        <div className="text-center">
+          <p>Lade Partie …</p>
+          {loadErr && <p role="alert" className="mt-2 text-sm text-rose-300">{loadErr}</p>}
+        </div>
+      </div>
+    );
+  }
 
   const call = async (fn: () => PromiseLike<{ error: { message: string } | null }>) => {
     setBusy(true);
@@ -167,7 +203,8 @@ export default function Room({ gameId, user, onLeave }: { gameId: string; user: 
   };
 
   const submit = () => {
-    const path = snapped ?? waypoints;
+    // Die Datenbank nimmt höchstens 500 Punkte; die volle OSRM-Geometrie wird vereinfacht.
+    const path = simplifyPath(snapped ?? waypoints, MAX_PATH_POINTS);
     const move = mode === "walk" && path.length ? { type: "walk", path } : mode === "sleep" ? { type: "sleep" } : { type: "rest" };
     return call(async () => {
       const { error } = await sb.rpc("submit_move", { p_game: game.id, p_move: move, p_choice: me?.team === "hider" ? choice : null });
@@ -179,8 +216,17 @@ export default function Room({ gameId, user, onLeave }: { gameId: string; user: 
   const seekersView = me?.team === "seeker";
   const finished = game.status === "finished";
   const mapPlayers = data.players.map((p) => ({ pos: [p.lng, p.lat] as LngLat, team: p.team, status: p.status, mine: p.id === me?.id }));
-  const mapPings = (seekersView || finished) ? data.knowledge.map((k) => ({ pos: [k.lng, k.lat] as LngLat, radiusM: k.radius_m })) : [];
-  const mapPois = data.pois.filter((p) => !p.taken).map((p) => ({ kind: p.kind, pos: [p.lng, p.lat] as LngLat }));
+  // Pings und Kamera-Sichtungen der letzten Auswertung (nur Sucher; nach Spielende alle)
+  const mapPings = (seekersView || finished)
+    ? [
+        ...data.knowledge.map((k) => ({ pos: [k.lng, k.lat] as LngLat, radiusM: k.radius_m })),
+        ...data.events
+          .filter((e) => e.kind === "sighting" && e.round === game.round - 1 && e.lng != null && e.lat != null)
+          .map((e) => ({ pos: [e.lng!, e.lat!] as LngLat, radiusM: e.radius_m ?? 100 })),
+      ]
+    : [];
+  const picked = new Set(data.pickedUp);
+  const mapPois = data.pois.filter((p) => !picked.has(p.key)).map((p) => ({ kind: p.kind, pos: [p.lng, p.lat] as LngLat }));
   const area = { center: [game.area_lng, game.area_lat] as LngLat, radiusM: game.area_radius_m };
   const factor = energyFactor(weather);
   const roundLabel = Math.min(game.round, game.max_rounds);
@@ -321,7 +367,7 @@ export default function Room({ gameId, user, onLeave }: { gameId: string; user: 
             {isOwner && game.mode === "manual" && game.status === "running" && (
               <Button tone="red" disabled={busy} onClick={resolveNow}>Runde jetzt auswerten (Ersteller)</Button>
             )}
-            {err && <p role="alert" className="rounded bg-rose-900/50 p-2 text-sm text-rose-200">{err}</p>}
+            {(err || loadErr) && <p role="alert" className="rounded bg-rose-900/50 p-2 text-sm text-rose-200">{err ?? `Verbindungsproblem: ${loadErr}`}</p>}
             {events}
             <Legend />
           </aside>

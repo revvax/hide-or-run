@@ -53,6 +53,18 @@ export function truncatePath(path: LngLat[], maxM: number): LngLat[] {
   return out;
 }
 
+/** Pfad ab `m` Metern bis zum Ende (m <= 0: ganzer Pfad). */
+export function skipPath(path: LngLat[], m: number): LngLat[] {
+  if (path.length < 2 || m <= 0) return path;
+  let left = m;
+  for (let i = 1; i < path.length; i++) {
+    const seg = distM(path[i - 1], path[i]);
+    if (left < seg) return [lerp(path[i - 1], path[i], seg === 0 ? 0 : left / seg), ...path.slice(i)];
+    left -= seg;
+  }
+  return [path[path.length - 1]];
+}
+
 /** Tastet den Pfad alle `stepM` Meter ab (inkl. Endpunkt). */
 export function samplePath(path: LngLat[], stepM = 25): LngLat[] {
   const total = pathLengthM(path);
@@ -82,4 +94,42 @@ export function randomPointInCircle(center: LngLat, radiusM: number, rng: Rng): 
   const r = radiusM * Math.sqrt(rng());
   const a = rng() * Math.PI * 2;
   return offsetM(center, r * Math.cos(a), r * Math.sin(a));
+}
+
+/**
+ * Vereinfacht einen Pfad (Douglas-Peucker) auf höchstens `maxPoints` Punkte.
+ * Start und Ende bleiben erhalten; die Toleranz wächst, bis der Pfad passt.
+ */
+export function simplifyPath(path: LngLat[], maxPoints: number): LngLat[] {
+  if (path.length <= maxPoints || path.length <= 2) return path;
+  const lat0 = path[0][1] * rad;
+  const kx = R * rad * Math.cos(lat0);
+  const ky = R * rad;
+  const xy = path.map((p) => [p[0] * kx, p[1] * ky] as const);
+  const segDist = (i: number, a: number, b: number) => {
+    const [px, py] = xy[i], [ax, ay] = xy[a], [bx, by] = xy[b];
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  };
+  for (let tol = 1; ; tol *= 2) {
+    const keep = new Uint8Array(path.length);
+    keep[0] = keep[path.length - 1] = 1;
+    const stack: [number, number][] = [[0, path.length - 1]];
+    while (stack.length) {
+      const [a, b] = stack.pop()!;
+      let worst = -1, wi = -1;
+      for (let i = a + 1; i < b; i++) {
+        const d = segDist(i, a, b);
+        if (d > worst) { worst = d; wi = i; }
+      }
+      if (wi >= 0 && worst > tol) {
+        keep[wi] = 1;
+        stack.push([a, wi], [wi, b]);
+      }
+    }
+    const out = path.filter((_, i) => keep[i]);
+    if (out.length <= maxPoints || tol > 5000) return out.length <= maxPoints ? out : [path[0], path[path.length - 1]];
+  }
 }

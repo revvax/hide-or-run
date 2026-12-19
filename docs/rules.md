@@ -15,7 +15,7 @@ Rundenbasiertes Versteckspiel auf einer echten Stadtkarte (erste Stadt: **Hambur
 ## Ressourcen
 | Ressource | Start (Versteckte, „knapp“) | Regel |
 |---|---|---|
-| Energie | 70 % | Laufen kostet 5 Energie/km × Wetterfaktor. Bei 0 Energie nur noch 500 m pro Zug. Verstecken +10, Schlafen +40. |
+| Energie | 70 % | Laufen kostet 5 Energie/km × Wetterfaktor. Mindestens 500 m pro Zug sind immer möglich (bei 0 Energie kostenlos). Verstecken +10, Schlafen +40. |
 | Schlaf | 4 h | Max. 12 h. Laufen kostet 1 h pro Zug. 4 h = 1 Schlaf-Einheit. |
 | Energieriegel | 0 | Zählt als Ressource für die Flucht. Wird unterwegs aufgesammelt. |
 | Schlafsack | 0 | Erlaubt Schlafen überall: +6 h. Bei Regen oder unter 5 °C nur +20 statt +40 Energie. |
@@ -28,11 +28,15 @@ Faktor auf Energie/km: Regen (≥ 0,5 mm) +30 %, unter 0 °C +40 %, unter 5 °C 
 
 ## Hinweise für die Sucher
 - **Ping jede Runde:** Kreis mit 1000 m Radius, in dem der Versteckte sicher liegt.
-- **Kameras:** Läuft eine Route näher als 100 m an einer Kamera vorbei, erfahren die Sucher die Stelle.
+- **Kameras:** Läuft eine Route näher als 100 m an einer Kamera vorbei, erfahren die Sucher die Stelle, an der die Route der Kamera am nächsten kam (Kreis mit 100 m Radius, eine Runde lang auf der Karte). Der Ping der Runde bleibt zusätzlich bestehen.
 - **Spuren:** Schlafen im Schlafsack und Funde sind für das Such-Team auswertbar (Ausbau).
 
 ## Begegnung und Fang
-Begegnung = zwei Strecken kommen sich im selben Zeitfenster auf **≤ 50 m** nahe (Gehen mit 5 km/h, Auswertung minutengenau).
+Begegnung = zwei Strecken kommen sich im selben Zeitfenster auf **≤ 50 m** nahe (Gehen mit 5 km/h). Geprüft wird der kleinste Abstand zwischen 10-Sekunden-Messpunkten, damit ein Gegenverkehr-Treffer nicht zwischen zwei Messungen durchrutscht.
+
+**Reihenfolge auf der Zeitachse:** Es zählt, was der Versteckte bis zum Kontakt besitzt. Riegel und Schlafsäcke hinter dem Treffpunkt helfen nicht bei der Flucht. Wer gefangen wird, sammelt danach nichts mehr ein. Wer entkommt, läuft den Rest der Route weiter (und sammelt dort ein). Die Kosten des Laufens (Energie, 1 h Schlaf) werden nach der Begegnung abgezogen, ein Zug ohne Strecke kostet keinen Schlaf.
+
+**Geheimer Zufall:** Startpositionen, Pings und Showdown-Würfe zieht der Server aus kryptografischem Zufall und speichert keinen Seed. Welche Ressourcen ein Versteckter eingesammelt hat, sehen nur Versteckte (Sucher sehen sonst am Zustand der Karte, wo jemand gelaufen ist).
 
 | Sucher | Ergebnis |
 |---|---|

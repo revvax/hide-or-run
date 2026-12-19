@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createRng } from "../rng";
-import { offsetM } from "../geo";
+import { offsetM, distM, pathLengthM, simplifyPath, skipPath } from "../geo";
 import { createGame } from "../setup";
 import { planMove, resolveRound } from "../turn";
 import { seekerMoves } from "../ai";
@@ -32,6 +32,12 @@ describe("planMove", () => {
     const plan = planMove(p, { type: "walk", path: [offsetM(O, 5000, 0)] }, CLEAR);
     expect(plan.km).toBeCloseTo(2, 1); // 10 Energie / 5 pro km
     expect(plan.energyCost).toBeCloseTo(10, 1);
+  });
+  it("mit wenig Restenergie mindestens 500 m (nie weniger als bei 0 Energie)", () => {
+    const p: Player = { ...base().players[0], energy: 1 };
+    const plan = planMove(p, { type: "walk", path: [offsetM(O, 5000, 0)] }, CLEAR);
+    expect(plan.km).toBeCloseTo(0.5, 2);
+    expect(plan.energyCost).toBeCloseTo(1, 2);
   });
   it("bei 0 Energie nur 500 m", () => {
     const p: Player = { ...base().players[0], energy: 0 };
@@ -99,6 +105,110 @@ describe("resolveRound – Begegnungen", () => {
   });
 });
 
+describe("resolveRound – Begegnungen auf der Zeitachse", () => {
+  it("Gegenverkehr knapp unter 50 m Seitenabstand wird nie übersehen", () => {
+    for (const lateral of [0, 10, 25, 40, 48]) {
+      for (const startGap of [1500, 1503, 1507, 1511, 1519, 1523]) {
+        const s = base();
+        s.players = s.players.slice(0, 2);
+        s.players[0].sleepHours = 0;
+        s.players[0].pos = offsetM(O, 0, 0);
+        s.players[1].pos = offsetM(O, startGap, lateral);
+        const moves: Record<string, Move> = {
+          h1: { type: "walk", path: [offsetM(O, 1500, 0)] },
+          s1: { type: "walk", path: [offsetM(O, 0, lateral)] },
+        };
+        const { state } = resolveRound(s, moves, CLEAR, createRng(1));
+        expect(state.players[0].status, `lateral ${lateral}, gap ${startGap}`).toBe("caught");
+      }
+    }
+  });
+  it("Seitenabstand über 50 m bleibt ohne Begegnung", () => {
+    const s = base();
+    s.players = s.players.slice(0, 2);
+    s.players[0].sleepHours = 0;
+    s.players[1].pos = offsetM(O, 1500, 60);
+    const moves: Record<string, Move> = {
+      h1: { type: "walk", path: [offsetM(O, 1500, 0)] },
+      s1: { type: "walk", path: [offsetM(O, 0, 60)] },
+    };
+    const { state } = resolveRound(s, moves, CLEAR, createRng(1));
+    expect(state.players[0].status).toBe("free");
+  });
+  it("Riegel am Routenende zählt nicht für eine frühere Begegnung", () => {
+    const s = base();
+    s.players = s.players.slice(0, 2);
+    Object.assign(s.players[0], { bars: 2, sleepHours: 0 }); // 2 Reserven: reicht nicht für Flucht (3)
+    s.pois = [{ id: "bar9", kind: "bar", pos: offsetM(O, 4000, 0), taken: false }];
+    s.players[1].pos = offsetM(O, 500, 0); // Sucher wartet nach 500 m auf der Route
+    const moves: Record<string, Move> = {
+      h1: { type: "walk", path: [offsetM(O, 4000, 0)] },
+      s1: { type: "rest" },
+    };
+    const { state } = resolveRound(s, moves, CLEAR, createRng(1));
+    expect(state.players[0].status).toBe("caught");
+    expect(state.pois[0].taken).toBe(false);
+  });
+  it("Riegel vor der Begegnung zählt für die Flucht", () => {
+    const s = base();
+    s.players = s.players.slice(0, 2);
+    Object.assign(s.players[0], { bars: 2, sleepHours: 0 });
+    s.pois = [{ id: "bar2", kind: "bar", pos: offsetM(O, 200, 10), taken: false }];
+    s.players[1].pos = offsetM(O, 1000, 0);
+    const moves: Record<string, Move> = {
+      h1: { type: "walk", path: [offsetM(O, 4000, 0)] },
+      s1: { type: "rest" },
+    };
+    const { state } = resolveRound(s, moves, CLEAR, createRng(1));
+    expect(state.players[0].status).toBe("free");
+    expect(state.players[0].bars).toBe(0); // 3 Riegel ausgegeben
+    expect(state.pois[0].taken).toBe(true);
+  });
+  it("nach geglückter Flucht geht die Route weiter (Riegel dahinter wird eingesammelt)", () => {
+    const s = base();
+    s.players = s.players.slice(0, 2);
+    Object.assign(s.players[0], { bars: 3, sleepHours: 0 });
+    s.pois = [{ id: "bar3", kind: "bar", pos: offsetM(O, 3000, 5), taken: false }];
+    s.players[1].pos = offsetM(O, 1000, 0);
+    const moves: Record<string, Move> = {
+      h1: { type: "walk", path: [offsetM(O, 4000, 0)] },
+      s1: { type: "rest" },
+    };
+    const { state } = resolveRound(s, moves, CLEAR, createRng(1));
+    expect(state.players[0].status).toBe("free");
+    expect(state.players[0].bars).toBe(1);
+    expect(distM(state.players[0].pos, offsetM(O, 4000, 0))).toBeLessThan(5);
+  });
+  it("Lauf ohne Strecke kostet keinen Schlaf", () => {
+    const s = base();
+    s.players = s.players.slice(0, 2);
+    s.players[1].pos = offsetM(O, 5000, 0);
+    const before = s.players[0].sleepHours;
+    const { state } = resolveRound(s, { h1: { type: "walk", path: [O] } }, CLEAR, createRng(1));
+    expect(state.players[0].sleepHours).toBe(before);
+  });
+});
+
+describe("Pfad-Helfer", () => {
+  it("skipPath liefert den Rest ab m Metern", () => {
+    const p = [O, offsetM(O, 1000, 0)];
+    const rest = skipPath(p, 400);
+    expect(pathLengthM(rest)).toBeCloseTo(600, -1);
+  });
+  it("simplifyPath hält Start/Ende und die Obergrenze, Form bleibt nah", () => {
+    const pts = Array.from({ length: 1500 }, (_, i) => offsetM(O, i * 8, Math.sin(i / 40) * 60));
+    const out = simplifyPath(pts, 400);
+    expect(out.length).toBeLessThanOrEqual(400);
+    expect(out[0]).toEqual(pts[0]);
+    expect(out[out.length - 1]).toEqual(pts[pts.length - 1]);
+    expect(pathLengthM(out)).toBeGreaterThan(pathLengthM(pts) * 0.97);
+  });
+  it("simplifyPath lässt kurze Pfade unverändert", () => {
+    const p = [O, offsetM(O, 10, 10), offsetM(O, 30, 0)];
+    expect(simplifyPath(p, 10)).toBe(p);
+  });
+});
+
 describe("resolveRound – Ressourcen & Hinweise", () => {
   it("sammelt Riegel entlang der Route ein", () => {
     const s = base();
@@ -115,6 +225,15 @@ describe("resolveRound – Ressourcen & Hinweise", () => {
     const { events } = resolveRound(s, moves, CLEAR, createRng(1));
     const sighting = events.find((e) => e.kind === "sighting");
     expect(sighting?.visibleTo).toBe("seeker");
+  });
+  it("Sichtung liegt an der Stelle der Route, die der Kamera am nächsten kam (auch bei langem Streckenstück)", () => {
+    const s = base();
+    s.pois = [{ id: "camera2", kind: "camera", pos: offsetM(O, 1500, 40), taken: false }];
+    const moves = { ...idle(s), h1: { type: "walk", path: [offsetM(O, 3000, 0)] } as Move };
+    const { events } = resolveRound(s, moves, CLEAR, createRng(1));
+    const sighting = events.find((e) => e.kind === "sighting")!;
+    expect(distM(sighting.pos!, s.pois[0].pos)).toBeLessThanOrEqual(100);
+    expect(distM(sighting.pos!, s.pois[0].pos)).toBeLessThan(50);
   });
   it("Schlafen im Unterschlupf gibt 8 h, im Schlafsack 6 h (bei Regen weniger Energie)", () => {
     const s = base();

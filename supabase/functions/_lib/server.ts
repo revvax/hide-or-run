@@ -21,6 +21,15 @@ export function adminClient() {
   });
 }
 
+/** Kryptografischer Zufall (0 <= x < 1): Startpositionen, Pings und Showdowns sind nicht vorhersagbar. */
+export function secureRng(): () => number {
+  const buf = new Uint32Array(2);
+  return () => {
+    crypto.getRandomValues(buf);
+    return buf[0] / 2 ** 32 + buf[1] / 2 ** 64;
+  };
+}
+
 export type Admin = ReturnType<typeof adminClient>;
 
 export const isUuid = (v: unknown): v is string =>
